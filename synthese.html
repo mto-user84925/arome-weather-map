@@ -425,23 +425,33 @@
     return P[key] || P.temperature || null;
   }
 
-  function buildLegendCSS(pal) {
-    if (typeof window.paletteGradientCSS === 'function' && pal) return window.paletteGradientCSS(pal);
+  function buildLegendCSS(palOrKey) {
+    var pal = typeof palOrKey === 'string' ? getPalette(palOrKey) : palOrKey;
     if (!pal || !pal.stops || !pal.stops.length) return 'linear-gradient(90deg,#1e3a8a,#38bdf8,#facc15,#ef4444)';
-    var minV = pal.stops[0].value, maxV = pal.stops[pal.stops.length - 1].value;
-    var span = Math.max(1e-6, maxV - minV);
-    return 'linear-gradient(90deg,' + pal.stops.map(function (s) {
-      return s.color + ' ' + ((s.value - minV) / span * 100).toFixed(1) + '%';
-    }).join(',') + ')';
+    var low = (pal.transparent_below !== null && pal.transparent_below !== undefined) ? pal.transparent_below : pal.stops[0].value;
+    var maxV = pal.stops[pal.stops.length - 1].value;
+    var span = Math.max(1e-6, maxV - low);
+    var parts = [];
+    if (pal.transparent_below !== null && pal.transparent_below !== undefined) parts.push('rgba(0,0,0,0) 0%');
+    pal.stops.forEach(function (s) {
+      parts.push(s.color + ' ' + Math.max(0, Math.min(100, (s.value - low) / span * 100)).toFixed(1) + '%');
+    });
+    return 'linear-gradient(90deg,' + parts.join(',') + ')';
   }
 
-  function buildLegendTicks(pal, unit) {
-    if (typeof window.paletteTicks === 'function' && pal) {
-      return window.paletteTicks(pal, 5).map(function (v) { return v + ' ' + (pal.unit || unit); });
+  function buildLegendTicks(palOrKey, unit) {
+    var pal = typeof palOrKey === 'string' ? getPalette(palOrKey) : palOrKey;
+    if (!pal || !pal.stops || !pal.stops.length) return ['0 ' + unit, '50 ' + unit, '100 ' + unit];
+    var low = (pal.transparent_below !== null && pal.transparent_below !== undefined) ? pal.transparent_below : pal.stops[0].value;
+    var maxV = pal.stops[pal.stops.length - 1].value;
+    var u = pal.unit || unit || '';
+    var out = [];
+    for (var i = 0; i < 5; i++) {
+      var v = low + (maxV - low) * i / 4;
+      var rv = Math.abs(v) >= 100 ? Math.round(v) : Math.round(v * 10) / 10;
+      out.push(rv + ' ' + u);
     }
-    var minV = pal && pal.stops ? pal.stops[0].value : 0;
-    var maxV = pal && pal.stops ? pal.stops[pal.stops.length - 1].value : 100;
-    return [minV + ' ' + unit, Math.round((minV + maxV) / 2) + ' ' + unit, maxV + ' ' + unit];
+    return out;
   }
 
   function getCitiesForZone(zoneKey) {
