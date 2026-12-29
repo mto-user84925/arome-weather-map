@@ -320,12 +320,125 @@
     return parts.join(' ');
   }
 
+  // Habillage d'antenne officiel identique au téléchargement de la carte principale (composeCaptureCanvas)
+  function drawBroadcastOverlay(ctx, W, H, opts, helpers) {
+    var s = W / 2200; // Echelle proportionnelle (2200x1640 natif, 960x716 GIF, etc.)
+    var margin = Math.round(24 * s);
+
+    // 1. Logo en haut à droite avec ombre portée
+    ctx.save();
+    if (opts.logoImg) {
+      var logoH = Math.round(150 * s);
+      var logoW = (opts.logoImg.naturalWidth / Math.max(1, opts.logoImg.naturalHeight)) * logoH;
+      var maxLogoW = Math.round(420 * s);
+      if (logoW > maxLogoW) { logoW = maxLogoW; logoH = logoW * (opts.logoImg.naturalHeight / Math.max(1, opts.logoImg.naturalWidth)); }
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
+      ctx.shadowBlur = Math.round(12 * s);
+      ctx.shadowOffsetX = Math.round(2 * s);
+      ctx.shadowOffsetY = Math.round(2 * s);
+      ctx.drawImage(opts.logoImg, W - logoW - margin, margin, logoW, logoH);
+    }
+    ctx.restore();
+
+    // 2. Cartouche d'antenne flottant en haut à gauche (bordure cyan arrondie)
+    var paramTitle = opts.title + (opts.unit && opts.title.indexOf(opts.unit) === -1 ? ' (' + opts.unit + ')' : '');
+    var modelAndRun = (opts.modelLabel || 'AROME HD') + (opts.zoneCfg ? ' • ' + opts.zoneCfg.label : '') + (opts.runShort ? ' • Run ' + opts.runShort.slice(11, 16) + 'Z' : '');
+    var dateText = opts.dayFull || opts.subtitle || '';
+
+    var f1 = Math.max(14, Math.round(36 * s));
+    var f2 = Math.max(11, Math.round(25 * s));
+    var f3 = Math.max(13, Math.round(32 * s));
+    ctx.font = '700 ' + f1 + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    var w1 = ctx.measureText(paramTitle).width;
+    ctx.font = '700 ' + f2 + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    var w2 = ctx.measureText(modelAndRun).width;
+    ctx.font = '800 ' + f3 + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    var w3 = ctx.measureText(dateText).width;
+
+    var padX = Math.round(24 * s);
+    var bannerW = Math.min(Math.round(W * 0.68), Math.max(w1, w2, w3) + padX * 2);
+    var bannerH = Math.round(168 * s);
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(7, 11, 20, 0.92)';
+    ctx.beginPath();
+    if (typeof ctx.roundRect === 'function') ctx.roundRect(margin, margin, bannerW, bannerH, Math.round(16 * s));
+    else ctx.rect(margin, margin, bannerW, bannerH);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(0, 210, 255, 0.8)';
+    ctx.lineWidth = Math.max(1.5, 3 * s);
+    ctx.stroke();
+
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '700 ' + f1 + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText(paramTitle, margin + padX, margin + Math.round(48 * s));
+
+    ctx.fillStyle = '#00d2ff';
+    ctx.font = '700 ' + f2 + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText(modelAndRun, margin + padX, margin + Math.round(88 * s));
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '800 ' + f3 + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText(dateText, margin + padX, margin + Math.round(138 * s));
+    ctx.restore();
+
+    // 3. Légende colorimétrique officielle CENTRÉE en bas (bordure cyan arrondie)
+    var pal = helpers.getPalette(opts.paletteKey);
+    if (pal && pal.stops && pal.stops.length) {
+      var legendW = Math.round(1060 * s);
+      var legendH = Math.round(92 * s);
+      var legendX = Math.round((W - legendW) / 2);
+      var legendY = H - legendH - margin;
+      var boxPad = Math.round(20 * s);
+
+      ctx.save();
+      ctx.fillStyle = 'rgba(7, 11, 20, 0.94)';
+      ctx.beginPath();
+      if (typeof ctx.roundRect === 'function') ctx.roundRect(legendX - boxPad, legendY - Math.round(8 * s), legendW + boxPad * 2, legendH + Math.round(16 * s), Math.round(16 * s));
+      else ctx.rect(legendX - boxPad, legendY - Math.round(8 * s), legendW + boxPad * 2, legendH + Math.round(16 * s));
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(0, 210, 255, 0.7)';
+      ctx.lineWidth = Math.max(1.2, 2.5 * s);
+      ctx.stroke();
+
+      var barY = legendY + Math.round(12 * s);
+      var barH = Math.max(8, Math.round(26 * s));
+      var grad = ctx.createLinearGradient(legendX, 0, legendX + legendW, 0);
+      var low = (pal.transparent_below !== null && pal.transparent_below !== undefined) ? pal.transparent_below : pal.stops[0].value;
+      var maxV = pal.stops[pal.stops.length - 1].value;
+      var span = Math.max(1e-6, maxV - low);
+      if (pal.transparent_below !== null && pal.transparent_below !== undefined) grad.addColorStop(0, 'rgba(0,0,0,0)');
+      pal.stops.forEach(function (st) {
+        grad.addColorStop(Math.max(0, Math.min(1, (st.value - low) / span)), st.color);
+      });
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      if (typeof ctx.roundRect === 'function') ctx.roundRect(legendX, barY, legendW, barH, Math.round(6 * s));
+      else ctx.rect(legendX, barY, legendW, barH);
+      ctx.fill();
+
+      var ticks = helpers.buildLegendTicks(pal, opts.unit);
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = '700 ' + Math.max(11, Math.round(24 * s)) + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.textBaseline = 'top';
+      ticks.forEach(function (t, i) {
+        var frac = ticks.length > 1 ? i / (ticks.length - 1) : 0;
+        ctx.textAlign = i === 0 ? 'left' : (i === ticks.length - 1 ? 'right' : 'center');
+        ctx.fillText(t, legendX + frac * legendW, barY + barH + Math.round(12 * s));
+      });
+      ctx.restore();
+    }
+  }
+
   global.SyntheseV2 = {
     fetchHKV: fetchHKV,
     sampleHKV: sampleHKV,
     statsInCrop: statsInCrop,
     formatVal: formatVal,
     formatBadge: formatBadge,
+    drawBroadcastOverlay: drawBroadcastOverlay,
     renderVertical916: renderVertical916,
     buildBriefing: buildBriefing
   };
