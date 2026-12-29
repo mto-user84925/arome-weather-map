@@ -287,7 +287,7 @@
 
 <script src="js/palettes.js?v=20261229-syn2"></script>
 <script src="js/regions.js?v=20261229-syn2"></script>
-<script src="js/synthese-v2.js?v=20261229-v3"></script>
+<script src="js/synthese-v2.js?v=20261229-v4"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/gif.js/0.2.0/gif.js"></script>
 <script>
@@ -495,8 +495,11 @@
 
     ctx.drawImage(opts.fondImg, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, W, H);
     if (opts.dataImg) {
+      var dW = opts.dataImg.naturalWidth || opts.dataImg.width || srcW;
+      var dH = opts.dataImg.naturalHeight || opts.dataImg.height || srcH;
+      var rxD = dW / srcW, ryD = dH / srcH;
       ctx.globalAlpha = 0.88;
-      ctx.drawImage(opts.dataImg, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, W, H);
+      ctx.drawImage(opts.dataImg, crop.sx * rxD, crop.sy * ryD, crop.sw * rxD, crop.sh * ryD, 0, 0, W, H);
       ctx.globalAlpha = 1.0;
     }
     if (opts.bordersImg) {
@@ -677,6 +680,8 @@
       $daysBar.appendChild(btn);
     });
 
+    var dayIdx = state.days.findIndex(function (d) { return d.key === dayObj.key; });
+    var prevDayLastStep = (dayIdx > 0 && state.days[dayIdx - 1].steps.length) ? state.days[dayIdx - 1].steps[state.days[dayIdx - 1].steps.length - 1] : null;
     var steps = dayObj.steps;
     var sMat = pickClosestHour(steps, 7);
     var sApm = pickClosestHour(steps, 15);
@@ -686,29 +691,31 @@
     var hApm = String(sApm._paris.hour).padStart(2, '0') + 'h';
     var hOra = String(sOra._paris.hour).padStart(2, '0') + 'h';
     var hFin = String(sFin._paris.hour).padStart(2, '0') + 'h';
+    var hDeb = String(steps[0]._paris.hour).padStart(2, '0') + 'h';
+    var spanTxt = hDeb + '→' + hFin;
 
     var presets = {
       classique: [
-        { key: 'temperature',   step: sMat, paletteKey: 'temperature',  icon: '❄️', unit: '°C',   title: 'Température Matin (' + hMat + ')' },
-        { key: 'temperature',   step: sApm, paletteKey: 'temperature',  icon: '🌡️', unit: '°C',   title: 'Température Après-midi (' + hApm + ')' },
-        { key: 'pluie_cumul',   step: sFin, paletteKey: 'pluie_cumul',  icon: '🌧️', unit: 'mm',   title: 'Cumul de pluie (jusqu\'à ' + hFin + ')' },
-        { key: 'rafales_cumul', step: sFin, paletteKey: 'rafales',      icon: '💨', unit: 'km/h', title: 'Rafales max cumulées (jusqu\'à ' + hFin + ')' },
-        { key: 'mucape',        step: sOra, paletteKey: 'mucape',       icon: '⛈️', unit: 'J/kg', title: 'Orages / MUCAPE (' + hOra + ')' },
-        { key: 'neige_au_sol',  step: sFin, paletteKey: 'neige_au_sol', icon: '🌨️', unit: 'cm',   title: 'Neige au sol (' + hFin + ')' }
+        { key: 'temperature',   agg: 'min',  layerKey: 'temperature_min_24h', step: sMat, paletteKey: 'temperature',  icon: '❄️', unit: '°C',   title: 'Températures minimales Tn (' + spanTxt + ')' },
+        { key: 'temperature',   agg: 'max',  layerKey: 'temperature_max_24h', step: sApm, paletteKey: 'temperature',  icon: '🌡️', unit: '°C',   title: 'Températures maximales Tx (' + spanTxt + ')' },
+        { key: 'pluie_cumul',   agg: 'diff', layerKey: 'pluie_24h',           step: sFin, paletteKey: 'pluie_cumul',  icon: '🌧️', unit: 'mm',   title: 'Cumul de pluie du jour (' + spanTxt + ')' },
+        { key: 'rafales',       agg: 'max',  layerKey: 'rafales_max_24h',     step: sFin, paletteKey: 'rafales',      icon: '💨', unit: 'km/h', title: 'Rafales maximales du jour (' + spanTxt + ')' },
+        { key: 'mucape',        agg: 'max',  layerKey: 'mucape_max_24h',      step: sOra, paletteKey: 'mucape',       icon: '⛈️', unit: 'J/kg', title: 'Orages / MUCAPE max (' + spanTxt + ')' },
+        { key: 'neige_au_sol',  agg: 'max',  layerKey: 'neige_24h',           step: sFin, paletteKey: 'neige_au_sol', icon: '🌨️', unit: 'cm',   title: 'Neige max au sol (' + spanTxt + ')' }
       ],
       orages: [
-        { key: 'reflectivite',  step: sOra, paletteKey: 'reflectivite', icon: '📡', unit: 'dBZ',  title: 'Radar Doppler simulé (' + hOra + ')' },
-        { key: 'pluie_1h',      step: sOra, paletteKey: 'pluie_1h',     icon: '🌧️', unit: 'mm/h', title: 'Intensité pluie 1h (' + hOra + ')' },
-        { key: 'pluie_cumul',   step: sFin, paletteKey: 'pluie_cumul',  icon: '💧', unit: 'mm',   title: 'Cumul de pluie (jusqu\'à ' + hFin + ')' },
-        { key: 'mucape',        step: sOra, paletteKey: 'mucape',       icon: '⛈️', unit: 'J/kg', title: 'Instabilité MUCAPE (' + hOra + ')' },
-        { key: 'rafales_cumul', step: sFin, paletteKey: 'rafales',      icon: '💨', unit: 'km/h', title: 'Rafales max cumulées (jusqu\'à ' + hFin + ')' },
+        { key: 'reflectivite',  agg: 'max',  layerKey: 'reflectivite',        step: sOra, paletteKey: 'reflectivite', icon: '📡', unit: 'dBZ',  title: 'Radar max du jour (' + spanTxt + ')' },
+        { key: 'pluie_1h',      agg: 'max',  layerKey: 'pluie_1h',            step: sOra, paletteKey: 'pluie_1h',     icon: '🌧️', unit: 'mm/h', title: 'Pic intensité pluie 1h (' + spanTxt + ')' },
+        { key: 'pluie_cumul',   agg: 'diff', layerKey: 'pluie_24h',           step: sFin, paletteKey: 'pluie_cumul',  icon: '💧', unit: 'mm',   title: 'Cumul de pluie du jour (' + spanTxt + ')' },
+        { key: 'mucape',        agg: 'max',  layerKey: 'mucape_max_24h',      step: sOra, paletteKey: 'mucape',       icon: '⛈️', unit: 'J/kg', title: 'Instabilité MUCAPE max (' + spanTxt + ')' },
+        { key: 'rafales',       agg: 'max',  layerKey: 'rafales_max_24h',     step: sFin, paletteKey: 'rafales',      icon: '💨', unit: 'km/h', title: 'Rafales maximales du jour (' + spanTxt + ')' },
         { key: 'nebulosite',    step: sApm, paletteKey: 'nebulosite',   icon: '☁️', unit: '%',    title: 'Nébulosité totale (' + hApm + ')' }
       ],
       hiver: [
-        { key: 'temperature',          step: sMat, paletteKey: 'temperature',           icon: '❄️', unit: '°C',  title: 'Température Matin (' + hMat + ')' },
-        { key: 'temperature_ressentie',step: sMat, paletteKey: 'temperature_ressentie', icon: '🥶', unit: '°C',  title: 'Température ressentie (' + hMat + ')' },
-        { key: 'temperature',          step: sApm, paletteKey: 'temperature',           icon: '🌡️', unit: '°C',  title: 'Température Après-midi (' + hApm + ')' },
-        { key: 'neige_au_sol',         step: sFin, paletteKey: 'neige_au_sol',          icon: '🌨️', unit: 'cm',  title: 'Neige au sol (' + hFin + ')' },
+        { key: 'temperature',          agg: 'min', layerKey: 'temperature_min_24h', step: sMat, paletteKey: 'temperature',           icon: '❄️', unit: '°C',  title: 'Températures minimales Tn (' + spanTxt + ')' },
+        { key: 'temperature_ressentie',agg: 'min', layerKey: 'temperature_ressentie',step: sMat, paletteKey: 'temperature_ressentie',icon: '🥶', unit: '°C',  title: 'Ressenti minimal (' + spanTxt + ')' },
+        { key: 'temperature',          agg: 'max', layerKey: 'temperature_max_24h', step: sApm, paletteKey: 'temperature',           icon: '🌡️', unit: '°C',  title: 'Températures maximales Tx (' + spanTxt + ')' },
+        { key: 'neige_au_sol',         agg: 'max', layerKey: 'neige_24h',           step: sFin, paletteKey: 'neige_au_sol',          icon: '🌨️', unit: 'cm',  title: 'Neige max au sol (' + spanTxt + ')' },
         { key: 'nuages_bas',           step: sMat, paletteKey: 'nuages_bas',            icon: '🌫️', unit: '%',   title: 'Nuages bas / Brouillard (' + hMat + ')' },
         { key: 'pression',             step: sApm, paletteKey: 'pression',              icon: '🧭', unit: 'hPa', title: 'Pression niveau mer (' + hApm + ')' }
       ]
@@ -725,24 +732,32 @@
     $grid.innerHTML = '';
 
     items.forEach(function (it, idx) {
-      it.subtitle = zoneCfg.label + ' • ' + dayObj.full + ' (H+' + it.step.lead_hour + ')';
-      it.filename = 'arome_' + zoneKey + '_' + it.key + '_' + dayObj.key + '_H' + it.step.lead_hour;
+      it.subtitle = zoneCfg.label + ' • ' + dayObj.full + (it.agg ? (' (' + steps.length + 'h analysées)') : (' (H+' + it.step.lead_hour + ')'));
+      it.filename = 'arome_' + zoneKey + '_' + (it.layerKey || it.key) + '_' + dayObj.key;
       $grid.appendChild(buildCardDOM(it, idx));
 
-      var relPath = it.step.files ? it.step.files[it.key] : null;
-      var probeRel = it.step.probes ? it.step.probes[it.key] : null;
       var rec = state.renderedCards[idx];
-      if (!relPath) { rec.statusEl.textContent = 'Paramètre non disponible'; return; }
-      var hkvP = (probeRel && window.SyntheseV2) ? window.SyntheseV2.fetchHKV(base + probeRel).catch(function () { return null; }) : Promise.resolve(null);
-      Promise.all([fondP, loadImage(base + relPath), bordP, logoPromise, hkvP]).then(function (imgs) {
+      var dataAndHkvP;
+      if (it.agg && window.SyntheseV2 && window.SyntheseV2.buildDailyComposite) {
+        dataAndHkvP = window.SyntheseV2.buildDailyComposite(steps, it.key, it.agg, getPalette(it.paletteKey), base, prevDayLastStep)
+          .then(function (comp) { return { img: comp.canvas, hkv: comp.hkv }; });
+      } else {
+        var relPath = it.step.files ? it.step.files[it.key] : null;
+        var probeRel = it.step.probes ? it.step.probes[it.key] : null;
+        if (!relPath) { rec.statusEl.textContent = 'Paramètre non disponible'; return; }
+        var hkvP = (probeRel && window.SyntheseV2) ? window.SyntheseV2.fetchHKV(base + probeRel).catch(function () { return null; }) : Promise.resolve(null);
+        dataAndHkvP = Promise.all([loadImage(base + relPath), hkvP]).then(function (r) { return { img: r[0], hkv: r[1] }; });
+      }
+
+      Promise.all([fondP, dataAndHkvP, bordP, logoPromise]).then(function (imgs) {
         if (seq !== state.renderSeq) return;
-        var hkv = imgs[4];
+        var hkv = imgs[1].hkv;
         var srcW = imgs[0].naturalWidth || 2200, srcH = imgs[0].naturalHeight || 1640;
         var crop = computeCrop(zoneCfg, state.manifest.bounds, srcW, srcH);
-        var stats = (hkv && window.SyntheseV2) ? window.SyntheseV2.statsInCrop(hkv, crop, srcW, srcH, it.key) : null;
+        var stats = (hkv && window.SyntheseV2) ? window.SyntheseV2.statsInCrop(hkv, crop, srcW, srcH, it.layerKey || it.key) : null;
         rec.opts = {
-          fondImg: imgs[0], dataImg: imgs[1], bordersImg: imgs[2], logoImg: imgs[3],
-          hkv: hkv, stats: stats, layerKey: it.key,
+          fondImg: imgs[0], dataImg: imgs[1].img, bordersImg: imgs[2], logoImg: imgs[3],
+          hkv: hkv, stats: stats, layerKey: it.layerKey || it.key,
           bounds: state.manifest.bounds, zoneCfg: zoneCfg, zoneKey: zoneKey,
           title: it.title, modelLabel: 'AROME HD 1,3 km', subtitle: it.subtitle, dayFull: dayObj.full, runShort: runShort,
           paletteKey: it.paletteKey, unit: it.unit

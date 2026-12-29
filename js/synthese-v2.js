@@ -171,8 +171,11 @@
     ctx.clip();
     ctx.drawImage(opts.fondImg, crop.sx, crop.sy, crop.sw, crop.sh, mapX, mapY, mapW, mapH);
     if (opts.dataImg) {
+      var dW = opts.dataImg.naturalWidth || opts.dataImg.width || srcW;
+      var dH = opts.dataImg.naturalHeight || opts.dataImg.height || srcH;
+      var rxD = dW / srcW, ryD = dH / srcH;
       ctx.globalAlpha = 0.88;
-      ctx.drawImage(opts.dataImg, crop.sx, crop.sy, crop.sw, crop.sh, mapX, mapY, mapW, mapH);
+      ctx.drawImage(opts.dataImg, crop.sx * rxD, crop.sy * ryD, crop.sw * rxD, crop.sh * ryD, mapX, mapY, mapW, mapH);
       ctx.globalAlpha = 1.0;
     }
     if (opts.bordersImg) {
@@ -432,6 +435,130 @@
     }
   }
 
+  function hexToRgb(hex) {
+    var h = String(hex || '#000000').replace('#', '');
+    if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+    var n = parseInt(h, 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+
+  // Rendu d'une grille float32 (w x h) en canvas RGBA avec la palette officielle
+  function renderGridToCanvas(grid, w, h, palette) {
+    var c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    var ctx = c.getContext('2d');
+    var imgData = ctx.createImageData(w, h);
+    var dst = imgData.data;
+    var stops = (palette && palette.stops && palette.stops.length) ? palette.stops : [{ value: 0, color: '#38bdf8' }, { value: 30, color: '#ef4444' }];
+    var rgbs = stops.map(function (s) { return hexToRgb(s.color); });
+    var vals = stops.map(function (s) { return s.value; });
+    var tb = (palette && palette.transparent_below !== null && palette.transparent_below !== undefined) ? palette.transparent_below : null;
+    var nStops = stops.length;
+
+    for (var i = 0; i < grid.length; i++) {
+      var v = grid[i];
+      if (!Number.isFinite(v)) continue;
+      if (tb !== null && v < tb) continue;
+      var p = i * 4;
+      if (v <= vals[0]) {
+        dst[p] = rgbs[0][0]; dst[p + 1] = rgbs[0][1]; dst[p + 2] = rgbs[0][2]; dst[p + 3] = 255;
+        continue;
+      }
+      if (v >= vals[nStops - 1]) {
+        var last = rgbs[nStops - 1];
+        dst[p] = last[0]; dst[p + 1] = last[1]; dst[p + 2] = last[2]; dst[p + 3] = 255;
+        continue;
+      }
+      var idx = 0;
+      while (idx < nStops - 2 && v > vals[idx + 1]) idx++;
+      var span = Math.max(1e-6, vals[idx + 1] - vals[idx]);
+      var t = (v - vals[idx]) / span;
+      var c0 = rgbs[idx], c1 = rgbs[idx + 1];
+      dst[p]     = Math.round(c0[0] + t * (c1[0] - c0[0]));
+      dst[p + 1] = Math.round(c0[1] + t * (c1[1] - c0[1]));
+      dst[p + 2] = Math.round(c0[2] + t * (c1[2] - c0[2]));
+      dst[p + 3] = 255;
+    }
+    ctx.putImageData(imgData, 0, 0);
+    return c;
+  }
+
+  // Synthèse exacte sur toutes les heures d'un jour AROME (mode: 'min' | 'max' | 'diff')
+  function buildDailyComposite(steps, layerKey, mode, palette, baseUrl, prevStep) {
+    var urls = [];
+    if (mode === 'diff') {
+      var endStep = steps[steps.length - 1];
+      var startStep = prevStep || steps[0];
+      var uEnd = endStep && endStep.probes ? endStep.probes[layerKey] : null;
+      var uStart = (prevStep && prevStep.probes) ? prevStep.probes[layerKey] : null;
+      if (!uEnd) return Promise.reject(new Error('Sonde absente'));
+      var reqs = [fetchHKV(baseUrl + uEnd), uStart ? fetchHKV(baseUrl + uStart).catch(function () { return null; }) : Promise.resolve(null)];
+      return Promise.all(reqs).then(function (res) {
+        var hEnd = res[0], hStart = res[1];
+        var w = hEnd.w, h = hEnd.h, n = w * h;
+        var out = new Float32Array(n);
+        var vmin = Infinity, vmax = -Infinity;
+        for (var i = 0; i < n; i++) {
+          var qe = hEnd.q[i];
+          if (qe === 65535) { out[i] = NaN; continue; }
+          var ve = hEnd.vmin + (qe / 65534.0) * hEnd.span;
+          var vs = 0;
+          if (hStart && hStart.q[i] !== 65535) vs = hStart.vmin + (hStart.q[i] / 65534.0) * hStart.span;
+          var d = Math.max(0, ve - vs);
+          out[i] = d;
+          if (d < vmin) vmin = d;
+          if (d > vmax) vmax = d;
+        }
+        return finalizeComposite(out, w, h, vmin, vmax, palette);
+      });
+    }
+
+    steps.forEach(function (s) {
+      if (s && s.probes && s.probes[layerKey]) urls.push(baseUrl + s.probes[layerKey]);
+    });
+    if (!urls.length) return Promise.reject(new Error('Sondes absentes pour ' + layerKey));
+
+    return Promise.all(urls.map(function (u) { return fetchHKV(u).catch(function () { return null; }); }))
+      .then(function (hkvs) {
+        var valid = hkvs.filter(Boolean);
+        if (!valid.length) throw new Error('Aucune sonde valide');
+        var w = valid[0].w, h = valid[0].h, n = w * h;
+        var out = new Float32Array(n);
+        var isMin = mode === 'min';
+        for (var i = 0; i < n; i++) out[i] = isMin ? Infinity : -Infinity;
+        valid.forEach(function (hk) {
+          if (hk.w !== w || hk.h !== h) return;
+          for (var i = 0; i < n; i++) {
+            var qv = hk.q[i];
+            if (qv === 65535) continue;
+            var val = sanitizeVal(hk.vmin + (qv / 65534.0) * hk.span, layerKey);
+            if (!Number.isFinite(val)) continue;
+            if (isMin ? (val < out[i]) : (val > out[i])) out[i] = val;
+          }
+        });
+        var vmin = Infinity, vmax = -Infinity;
+        for (var i = 0; i < n; i++) {
+          if (!Number.isFinite(out[i])) { out[i] = NaN; continue; }
+          if (out[i] < vmin) vmin = out[i];
+          if (out[i] > vmax) vmax = out[i];
+        }
+        return finalizeComposite(out, w, h, vmin, vmax, palette);
+      });
+  }
+
+  function finalizeComposite(out, w, h, vmin, vmax, palette) {
+    if (!Number.isFinite(vmin)) { vmin = 0; vmax = 1; }
+    var span = (vmax - vmin) || 1.0;
+    var q = new Uint16Array(w * h);
+    for (var i = 0; i < out.length; i++) {
+      q[i] = Number.isFinite(out[i]) ? Math.round(Math.max(0, Math.min(1, (out[i] - vmin) / span)) * 65534) : 65535;
+    }
+    var hkv = { w: w, h: h, vmin: vmin, vmax: vmax, span: span, q: q };
+    var canvas = renderGridToCanvas(out, w, h, palette);
+    return { canvas: canvas, hkv: hkv };
+  }
+
   global.SyntheseV2 = {
     fetchHKV: fetchHKV,
     sampleHKV: sampleHKV,
@@ -440,6 +567,7 @@
     formatBadge: formatBadge,
     drawBroadcastOverlay: drawBroadcastOverlay,
     renderVertical916: renderVertical916,
-    buildBriefing: buildBriefing
+    buildBriefing: buildBriefing,
+    buildDailyComposite: buildDailyComposite
   };
 })(window);
