@@ -155,6 +155,27 @@
     box-shadow: 0 10px 25px rgba(0,0,0,0.45); opacity: 0; pointer-events: none; transition: opacity 0.2s;
   }
   .toast.show { opacity: 1; }
+  .kpi-badge {
+    display: inline-flex; align-items: center; font-size: 11px; font-weight: 700;
+    padding: 2px 7px; border-radius: 999px; margin-left: 6px;
+    background: rgba(56, 189, 248, 0.16); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.35);
+    font-variant-numeric: tabular-nums;
+  }
+  .kpi-badge.warn { background: rgba(245, 158, 11, 0.22); color: #fcd34d; border-color: rgba(245, 158, 11, 0.55); }
+  .kpi-badge.alert { background: rgba(239, 68, 68, 0.25); color: #fca5a5; border-color: rgba(239, 68, 68, 0.65); }
+  .hover-probe {
+    position: absolute; pointer-events: none; z-index: 10;
+    background: rgba(7, 11, 20, 0.92); color: #fde047; border: 1px solid var(--accent);
+    border-radius: 6px; padding: 3px 7px; font-size: 12px; font-weight: 700;
+    transform: translate(-50%, -130%); white-space: nowrap; display: none;
+  }
+  .briefing-box { max-width: 1760px; margin: 12px auto 0; padding: 0 14px; }
+  .briefing-inner {
+    background: rgba(13, 21, 38, 0.9); border: 1px solid rgba(56, 189, 248, 0.3);
+    border-radius: 10px; padding: 9px 12px; display: flex; flex-wrap: wrap;
+    align-items: center; justify-content: space-between; gap: 10px;
+  }
+  .briefing-text { font-size: 13px; color: #e2e8f0; line-height: 1.45; flex: 1 1 320px; }
 </style>
 </head>
 <body>
@@ -197,6 +218,9 @@
       <button type="button" id="btn-cities" class="btn btn-active" title="Afficher ou masquer les noms de villes">
         <i class="fa-solid fa-city"></i> Villes
       </button>
+      <button type="button" id="btn-values" class="btn btn-active" title="Afficher ou masquer les valeurs chiffrées aux villes">
+        <i class="fa-solid fa-hashtag"></i> Valeurs
+      </button>
       <button type="button" id="btn-board" class="btn" title="Exporter les 6 cartes assemblées en 1 seul PNG HD">
         <i class="fa-solid fa-image"></i> Planche 6-en-1
       </button>
@@ -231,6 +255,15 @@
   <div id="days-bar" class="days-bar" role="tablist" aria-label="Choix du jour"></div>
 </header>
 
+<section class="briefing-box" aria-label="Briefing 30 secondes">
+  <div class="briefing-inner">
+    <div id="briefing-text" class="briefing-text">Calcul du briefing AROME HD en cours…</div>
+    <button type="button" id="btn-copy-briefing" class="btn" title="Copier le briefing texte (0 token)">
+      <i class="fa-regular fa-copy"></i> Copier briefing
+    </button>
+  </div>
+</section>
+
 <main class="grid-wrap">
   <div id="cards-grid" class="cards-grid"></div>
 </main>
@@ -241,6 +274,7 @@
       <strong id="modal-title">Carte HD</strong>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <button type="button" id="modal-copy" class="btn"><i class="fa-regular fa-copy"></i> Copier</button>
+        <button type="button" id="modal-916" class="btn btn-gif"><i class="fa-solid fa-mobile-screen"></i> 9:16 TikTok</button>
         <button type="button" id="modal-dl" class="btn btn-primary"><i class="fa-solid fa-download"></i> PNG HD</button>
         <button type="button" id="modal-close" class="btn"><i class="fa-solid fa-xmark"></i> Fermer</button>
       </div>
@@ -253,6 +287,7 @@
 
 <script src="js/palettes.js?v=20261229-syn2"></script>
 <script src="js/regions.js?v=20261229-syn2"></script>
+<script src="js/synthese-v2.js?v=20261229-v2"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/gif.js/0.2.0/gif.js"></script>
 <script>
@@ -282,6 +317,7 @@
     preset: ['classique', 'orages', 'hiver'].indexOf(qp.get('preset')) !== -1 ? qp.get('preset') : 'classique',
     selectedDayKey: null,
     showCities: qp.get('cities') !== '0',
+    showValues: qp.get('values') !== '0',
     logoMode: qp.get('logo') === 'mm' ? 'mm' : 'mcp',
     manifest: null,
     days: [],
@@ -484,6 +520,17 @@
       ctx.strokeText(c.name, rx, ry - (forExport ? 6 : 4));
       ctx.fillStyle = '#ffffff';
       ctx.fillText(c.name, rx, ry - (forExport ? 6 : 4));
+      if (state.showValues && opts.hkv && window.SyntheseV2) {
+        var cVal = window.SyntheseV2.sampleHKV(opts.hkv, uv.u, uv.v, opts.layerKey);
+        if (Number.isFinite(cVal) && (opts.unit === '°C' || cVal >= 0.5)) {
+          var vTxt = window.SyntheseV2.formatVal(cVal, opts.unit, true);
+          ctx.font = '800 ' + Math.round(fontSize * 1.12) + 'px -apple-system, Segoe UI, Arial, sans-serif';
+          ctx.strokeText(vTxt, rx, ry + Math.round(fontSize * 1.25));
+          ctx.fillStyle = '#fde047';
+          ctx.fillText(vTxt, rx, ry + Math.round(fontSize * 1.25));
+          ctx.font = '700 ' + fontSize + 'px -apple-system, Segoe UI, Arial, sans-serif';
+        }
+      }
     });
 
     if (forExport) {
@@ -556,24 +603,65 @@
     card.innerHTML =
       '<div class="card-head">' +
         '<div>' +
-          '<div class="card-title"><span>' + item.icon + '</span><span>' + item.title + '</span></div>' +
+          '<div class="card-title"><span>' + item.icon + '</span><span>' + item.title + '</span><span class="kpi-badge" style="display:none;"></span></div>' +
           '<div class="card-sub">' + item.subtitle + '</div>' +
         '</div>' +
         '<div class="card-actions">' +
           '<button type="button" class="icon-btn btn-copy" title="Copier dans le presse-papiers"><i class="fa-regular fa-copy"></i></button>' +
+          '<button type="button" class="icon-btn btn-916" title="Télécharger vertical 9:16 (TikTok / Reels)">9:16</button>' +
           '<button type="button" class="icon-btn btn-dl" title="Télécharger PNG HD"><i class="fa-solid fa-download"></i> PNG</button>' +
         '</div>' +
       '</div>' +
-      '<div class="canvas-box"><canvas></canvas><div class="card-status">Chargement…</div></div>' +
+      '<div class="canvas-box"><canvas></canvas><div class="hover-probe"></div><div class="card-status">Chargement…</div></div>' +
       '<div class="card-legend">' +
         '<div class="legend-bar" style="background:' + buildLegendCSS(pal) + ';"></div>' +
         '<div class="legend-ticks">' + ticks.map(function (t) { return '<span>' + t + '</span>'; }).join('') + '</div>' +
       '</div>';
 
-    var rec = { item: item, canvas: card.querySelector('canvas'), statusEl: card.querySelector('.card-status'), opts: null };
+    var rec = { item: item, canvas: card.querySelector('canvas'), statusEl: card.querySelector('.card-status'), kpiEl: card.querySelector('.kpi-badge'), probeEl: card.querySelector('.hover-probe'), opts: null };
     state.renderedCards[idx] = rec;
 
+    function v2Helpers() {
+      return {
+        computeCrop: computeCrop, projectUV: projectUV, getCities: getCitiesForZone,
+        getPalette: getPalette, buildLegendTicks: buildLegendTicks,
+        showCities: state.showCities, showValues: state.showValues
+      };
+    }
+
     card.querySelector('.btn-copy').addEventListener('click', function (e) { e.stopPropagation(); copyCanvasToClipboard(rec); });
+    card.querySelector('.btn-916').addEventListener('click', function (e) {
+      e.stopPropagation();
+      if (!rec.opts || !window.SyntheseV2) return;
+      var vCanvas = window.SyntheseV2.renderVertical916(rec.opts, v2Helpers());
+      var a = document.createElement('a');
+      a.download = item.filename + '_9x16.png';
+      a.href = vCanvas.toDataURL('image/png');
+      a.click();
+      showToast('✅ Format 9:16 TikTok téléchargé');
+    });
+    var cBox = card.querySelector('.canvas-box');
+    cBox.addEventListener('mousemove', function (e) {
+      if (!rec.opts || !rec.opts.hkv || !window.SyntheseV2) return;
+      var rect = cBox.getBoundingClientRect();
+      var fx = (e.clientX - rect.left) / rect.width;
+      var fy = (e.clientY - rect.top) / rect.height;
+      var srcW = rec.opts.fondImg.naturalWidth || 2200;
+      var srcH = rec.opts.fondImg.naturalHeight || 1640;
+      var crop = computeCrop(rec.opts.zoneCfg, rec.opts.bounds, srcW, srcH);
+      var u = (crop.sx + fx * crop.sw) / srcW;
+      var v = (crop.sy + fy * crop.sh) / srcH;
+      var val = window.SyntheseV2.sampleHKV(rec.opts.hkv, u, v, rec.opts.layerKey);
+      if (Number.isFinite(val)) {
+        rec.probeEl.textContent = window.SyntheseV2.formatVal(val, rec.opts.unit, false);
+        rec.probeEl.style.left = (fx * 100) + '%';
+        rec.probeEl.style.top = (fy * 100) + '%';
+        rec.probeEl.style.display = 'block';
+      } else {
+        rec.probeEl.style.display = 'none';
+      }
+    });
+    cBox.addEventListener('mouseleave', function () { rec.probeEl.style.display = 'none'; });
     card.querySelector('.btn-dl').addEventListener('click', function (e) {
       e.stopPropagation();
       if (!rec.opts) return;
@@ -669,18 +757,40 @@
       $grid.appendChild(buildCardDOM(it, idx));
 
       var relPath = it.step.files ? it.step.files[it.key] : null;
+      var probeRel = it.step.probes ? it.step.probes[it.key] : null;
       var rec = state.renderedCards[idx];
       if (!relPath) { rec.statusEl.textContent = 'Paramètre non disponible'; return; }
-      Promise.all([fondP, loadImage(base + relPath), bordP, logoPromise]).then(function (imgs) {
+      var hkvP = (probeRel && window.SyntheseV2) ? window.SyntheseV2.fetchHKV(base + probeRel).catch(function () { return null; }) : Promise.resolve(null);
+      Promise.all([fondP, loadImage(base + relPath), bordP, logoPromise, hkvP]).then(function (imgs) {
         if (seq !== state.renderSeq) return;
+        var hkv = imgs[4];
+        var srcW = imgs[0].naturalWidth || 2200, srcH = imgs[0].naturalHeight || 1640;
+        var crop = computeCrop(zoneCfg, state.manifest.bounds, srcW, srcH);
+        var stats = (hkv && window.SyntheseV2) ? window.SyntheseV2.statsInCrop(hkv, crop, srcW, srcH, it.key) : null;
         rec.opts = {
           fondImg: imgs[0], dataImg: imgs[1], bordersImg: imgs[2], logoImg: imgs[3],
+          hkv: hkv, stats: stats, layerKey: it.key,
           bounds: state.manifest.bounds, zoneCfg: zoneCfg, zoneKey: zoneKey,
-          title: it.title, subtitle: it.subtitle, runShort: runShort,
+          title: it.title, modelLabel: 'AROME HD 1,3 km', subtitle: it.subtitle, dayFull: dayObj.full, runShort: runShort,
           paletteKey: it.paletteKey, unit: it.unit
         };
+        if (stats && rec.kpiEl && window.SyntheseV2) {
+          var bdg = window.SyntheseV2.formatBadge(stats, it.key, it.unit);
+          if (bdg) {
+            rec.kpiEl.textContent = bdg.text;
+            rec.kpiEl.className = 'kpi-badge' + (bdg.level !== 'normal' ? ' ' + bdg.level : '');
+            rec.kpiEl.style.display = 'inline-flex';
+          }
+        }
         drawCardCanvas(rec.canvas, rec.opts, false);
         rec.statusEl.classList.add('hidden');
+        if (window.SyntheseV2) {
+          document.getElementById('briefing-text').textContent = window.SyntheseV2.buildBriefing(
+            state.renderedCards,
+            { dayFull: dayObj.full, zoneLabel: zoneCfg.label, zoneKey: zoneKey, modelLabel: 'AROME HD 1,3 km' },
+            { getCities: getCitiesForZone, projectUV: projectUV }
+          );
+        }
       }).catch(function () {
         if (seq === state.renderSeq && rec) rec.statusEl.textContent = 'Carte indisponible';
       });
@@ -840,6 +950,34 @@
     state.renderedCards.forEach(function (rec) {
       if (rec && rec.opts) drawCardCanvas(rec.canvas, rec.opts, false);
     });
+  });
+
+  document.getElementById('btn-values').addEventListener('click', function () {
+    state.showValues = !state.showValues;
+    this.classList.toggle('btn-active', state.showValues);
+    state.renderedCards.forEach(function (rec) {
+      if (rec && rec.opts) drawCardCanvas(rec.canvas, rec.opts, false);
+    });
+  });
+
+  document.getElementById('btn-copy-briefing').addEventListener('click', function () {
+    var txt = document.getElementById('briefing-text').textContent || '';
+    if (!txt || !navigator.clipboard) return;
+    navigator.clipboard.writeText(txt).then(function () { showToast('✅ Briefing copié'); });
+  });
+
+  document.getElementById('modal-916').addEventListener('click', function () {
+    if (!currentModalCard || !currentModalCard.opts || !window.SyntheseV2) return;
+    var vCanvas = window.SyntheseV2.renderVertical916(currentModalCard.opts, {
+      computeCrop: computeCrop, projectUV: projectUV, getCities: getCitiesForZone,
+      getPalette: getPalette, buildLegendTicks: buildLegendTicks,
+      showCities: state.showCities, showValues: state.showValues
+    });
+    var a = document.createElement('a');
+    a.download = currentModalCard.item.filename + '_9x16.png';
+    a.href = vCanvas.toDataURL('image/png');
+    a.click();
+    showToast('✅ Format 9:16 TikTok téléchargé');
   });
 
   document.getElementById('btn-logo').addEventListener('click', function () {
