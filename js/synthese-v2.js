@@ -572,7 +572,7 @@
       return { levels: [1, 5, 10, 20, 40, 70, 100], step: 10, kind: 'rain' };
     }
     if (lk.indexOf('rafale') !== -1 || lk.indexOf('vent') !== -1) {
-      return { levels: [50, 70, 90, 110, 130], step: 20, kind: 'wind' };
+      return { levels: [40, 60, 80, 100, 120, 140], step: 20, kind: 'wind' };
     }
     if (lk.indexOf('neige') !== -1) {
       return { levels: [1, 5, 15, 30, 60], step: 5, kind: 'snow' };
@@ -631,10 +631,36 @@
     return cur;
   }
 
-  function drawTvLinesFromHKV(ctx, hkv, crop, srcW, srcH, dstX, dstY, dstW, dstH, layerKey, unit) {
+  // Cache masque terre (mask_france.png) pour masquer 100% de la mer sur les Lignes TV
+  var _landMaskCache = {};
+  function loadLandMask(url) {
+    if (_landMaskCache[url]) return _landMaskCache[url];
+    var p = new Promise(function (resolve) {
+      var img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = function () {
+        try {
+          var c = document.createElement('canvas');
+          c.width = 220; c.height = 164;
+          var cx = c.getContext('2d', { willReadFrequently: true });
+          cx.drawImage(img, 0, 0, 220, 164);
+          var d = cx.getImageData(0, 0, 220, 164).data;
+          var m = new Uint8Array(220 * 164);
+          for (var i = 0; i < 220 * 164; i++) m[i] = d[i * 4] > 128 ? 1 : 0;
+          resolve({ w: 220, h: 164, data: m });
+        } catch (e) { resolve(null); }
+      };
+      img.onerror = function () { resolve(null); };
+      img.src = url;
+    });
+    _landMaskCache[url] = p;
+    return p;
+  }
+
+  function drawTvLinesFromHKV(ctx, hkv, crop, srcW, srcH, dstX, dstY, dstW, dstH, layerKey, unit, landMask) {
     if (!ctx || !hkv || !hkv.w || !hkv.h) return;
-    // Sous-échantillonnage ~90x68 sur le crop pour courbes TV propres & instantanées (< 8 ms)
-    var gw = 90, gh = 68;
+    // Grille broadcast 110x82 identique au moteur GFS/ARPEGE
+    var gw = 110, gh = 82;
     var grid = new Float32Array(gw * gh);
     var valid = new Uint8Array(gw * gh);
     var vmin = Infinity, vmax = -Infinity;
@@ -642,8 +668,13 @@
       var v = (crop.sy + (y / (gh - 1)) * crop.sh) / srcH;
       for (var x = 0; x < gw; x++) {
         var u = (crop.sx + (x / (gw - 1)) * crop.sw) / srcW;
-        var val = sampleHKV(hkv, u, v, layerKey);
         var idx = y * gw + x;
+        if (landMask && landMask.data) {
+          var mx = Math.min(landMask.w - 1, Math.max(0, Math.round(u * (landMask.w - 1))));
+          var my = Math.min(landMask.h - 1, Math.max(0, Math.round(v * (landMask.h - 1))));
+          if (!landMask.data[my * landMask.w + mx]) continue;
+        }
+        var val = sampleHKV(hkv, u, v, layerKey);
         if (Number.isFinite(val)) {
           grid[idx] = val; valid[idx] = 1;
           if (val < vmin) vmin = val;
@@ -653,9 +684,9 @@
     }
     if (!Number.isFinite(vmin) || vmax - vmin < 0.5) return;
 
-    // Lissage 3x3 (4 passes) pour courbes broadcast fluides
+    // Lissage 3x3 (6 passes sur terre uniquement -> grandes courbes TV propres sans îlots)
     var buf = new Float32Array(gw * gh);
-    for (var pass = 0; pass < 4; pass++) {
+    for (var pass = 0; pass < 6; pass++) {
       for (var gy = 0; gy < gh; gy++) {
         for (var gx = 0; gx < gw; gx++) {
           var gi = gy * gw + gx;
@@ -683,21 +714,30 @@
       return Math.abs(d) < 1e-6 ? 0.5 : Math.max(0, Math.min(1, (lv - a) / d));
     }
 
-    var scale = dstW / 1100;
+    var visL = Math.max(dstX, 0);
+    var visT = Math.max(dstY, 0);
+    var visR = Math.min(dstX + dstW, ctx.canvas ? ctx.canvas.width : (dstX + dstW));
+    var visB = Math.min(dstY + dstH, ctx.canvas ? ctx.canvas.height : (dstY + dstH));
+    var visW = Math.max(1, visR - visL);
+    var visH = Math.max(1, visB - visT);
+    var s = visW / 2200.0;
     ctx.save();
     ctx.beginPath();
-    ctx.rect(dstX, dstY, dstW, dstH);
+    ctx.rect(visL, visT, visW, visH);
     ctx.clip();
 
-    // 1. Tracé des lignes blanches TV lissées avec ombre portée
+    // 1. Tracé vectoriel broadcast identique GFS/ARPEGE (trait blanc épais 7px + ombre noire forte)
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = Math.max(2.2, 3.6 * scale);
+    ctx.lineWidth = Math.max(2.6, 7.2 * s);
     ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
-    ctx.shadowBlur = Math.max(4, 7 * scale);
-    ctx.shadowOffsetX = 1.5 * scale;
-    ctx.shadowOffsetY = 1.5 * scale;
+    ctx.shadowBlur = Math.max(5, 12.0 * s);
+    ctx.shadowOffsetX = 3.2 * s;
+    ctx.shadowOffsetY = 3.2 * s;
+
+    var minLen = cfg.kind === 'rain' ? 6 : (cfg.kind === 'wind' ? 8 : 14);
+    var minSpan = cfg.kind === 'rain' ? 4 : (cfg.kind === 'wind' ? 5 : 9);
 
     cfg.levels.forEach(function (lv) {
       if (lv <= vmin || lv >= vmax) return;
@@ -725,82 +765,182 @@
       }
       var polys = _chainSegments(segs);
       polys.forEach(function (poly) {
-        if (poly.length < 6) return;
-        var sp = _chaikin(poly, 3);
+        if (poly.length < minLen) return;
+        var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+        for (var k = 0; k < poly.length; k++) {
+          if (poly[k][0] < minX) minX = poly[k][0]; if (poly[k][0] > maxX) maxX = poly[k][0];
+          if (poly[k][1] < minY) minY = poly[k][1]; if (poly[k][1] > maxY) maxY = poly[k][1];
+        }
+        if (Math.max(maxX - minX, maxY - minY) < minSpan) return;
+        var sp = _chaikin(poly, 4);
         ctx.beginPath();
-        for (var k = 0; k < sp.length; k++) {
-          var px = dstX + (sp[k][0] / (gw - 1)) * dstW;
-          var py = dstY + (sp[k][1] / (gh - 1)) * dstH;
-          if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        for (var k2 = 0; k2 < sp.length; k2++) {
+          var px = dstX + (sp[k2][0] / (gw - 1)) * dstW;
+          var py = dstY + (sp[k2][1] / (gh - 1)) * dstH;
+          if (k2 === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
         }
         ctx.stroke();
       });
     });
 
-    // 2. Cartouches de plages TV au cœur des zones (grille 4x3 espacée sans chevauchement)
-    var fontSize = Math.max(12, Math.round(18 * scale));
-    ctx.font = '800 ' + fontSize + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.shadowBlur = Math.max(4, 6 * scale);
+    // 2. Composantes connexes par bande de valeurs -> 1 cartouche TV centré au cœur de chaque vraie zone !
+    var activeLevels = cfg.levels.filter(function (lv) { return lv > vmin && lv < vmax; });
+    var bands = [];
+    if (!activeLevels.length) {
+      bands.push({ low: vmin, high: vmax + 1, type: 'single' });
+    } else {
+      bands.push({ low: -1e9, high: activeLevels[0], type: 'min' });
+      for (var bi = 0; bi < activeLevels.length - 1; bi++) {
+        bands.push({ low: activeLevels[bi], high: activeLevels[bi + 1], type: 'mid' });
+      }
+      bands.push({ low: activeLevels[activeLevels.length - 1], high: 1e9, type: 'max' });
+    }
 
-    var cols = 4, rows = 3;
-    var lastLabels = [];
-    for (var ry = 0; ry < rows; ry++) {
-      for (var rx = 0; rx < cols; rx++) {
-        var gx2 = Math.round(((rx + 0.5) / cols) * (gw - 1));
-        var gy2 = Math.round(((ry + 0.55) / (rows + 0.1)) * (gh - 1));
-        var gIdx = gy2 * gw + gx2;
-        if (!valid[gIdx]) continue;
-        var v2 = grid[gIdx];
-        if ((cfg.kind === 'rain' && v2 < 1.0) || (cfg.kind === 'snow' && v2 < 1.0) || (cfg.kind === 'wind' && v2 < 45) || (cfg.kind === 'cape' && v2 < 300)) continue;
+    var bandId = new Int16Array(gw * gh);
+    bandId.fill(-1);
+    for (var i = 0; i < gw * gh; i++) {
+      if (!valid[i]) continue;
+      var valI = grid[i];
+      for (var b = 0; b < bands.length; b++) {
+        if (valI >= bands[b].low && valI < bands[b].high) { bandId[i] = b; break; }
+      }
+    }
 
+    // Vérifie qu'un point (px, py) est bien dans la zone visible et hors des bandeaux TV (cartouche, logo, légende)
+    function isSafeUiPoint(px, py, halfW, halfH) {
+      var mX = halfW + Math.max(12, 22 * s);
+      var mY = halfH + Math.max(12, 22 * s);
+      if (px < visL + mX || px > visR - mX || py < visT + mY || py > visB - mY) return false;
+      // Cartouche titre haut-gauche
+      if (px - halfW < visL + visW * 0.36 && py - halfH < visT + visH * 0.14) return false;
+      // Logo haut-droite
+      if (px + halfW > visR - visW * 0.22 && py - halfH < visT + visH * 0.13) return false;
+      // Légende basse centrée
+      if (px + halfW > visL + visW * 0.20 && px - halfW < visR - visW * 0.20 && py + halfH > visB - visH * 0.13) return false;
+      return true;
+    }
+
+    var fontSize = Math.max(12, Math.round(36 * s));
+    ctx.font = 'bold ' + fontSize + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+    var padX = Math.max(10, 18 * s);
+    var padY = Math.max(6, 11 * s);
+    var rad = Math.max(6, 12 * s);
+
+    var visited = new Uint8Array(gw * gh);
+    var candidates = [];
+    var queue = new Int32Array(gw * gh);
+    for (var sy = 0; sy < gh; sy++) {
+      for (var sx = 0; sx < gw; sx++) {
+        var si = sy * gw + sx;
+        var bid = bandId[si];
+        if (bid < 0 || visited[si]) continue;
+        // Flood-fill BFS
+        var head = 0, tail = 0;
+        queue[tail++] = si;
+        visited[si] = 1;
+        var sumX = 0, sumY = 0, sumV = 0, cntC = 0;
+        var ptsC = [];
+        while (head < tail) {
+          var cur = queue[head++];
+          var cx = cur % gw, cy = (cur - cx) / gw;
+          sumX += cx; sumY += cy; sumV += grid[cur]; cntC++;
+          ptsC.push(cur);
+          var nbs = [cur - 1, cur + 1, cur - gw, cur + gw];
+          for (var ni = 0; ni < 4; ni++) {
+            var nb = nbs[ni];
+            if (nb < 0 || nb >= gw * gh || visited[nb] || bandId[nb] !== bid) continue;
+            var nbx = nb % gw;
+            if (Math.abs(nbx - cx) > 1) continue;
+            visited[nb] = 1;
+            queue[tail++] = nb;
+          }
+        }
+        if (cntC < (cfg.kind === 'rain' ? 18 : 35)) continue;
+        var meanX = sumX / cntC, meanY = sumY / cntC, meanV = sumV / cntC;
+        if ((cfg.kind === 'rain' && meanV < 1.0) || (cfg.kind === 'snow' && meanV < 1.0) || (cfg.kind === 'wind' && meanV < 40) || (cfg.kind === 'cape' && meanV < 300)) continue;
+
+        var bnd = bands[bid];
         var lbl = '';
         if (cfg.kind === 'temp') {
-          var t0 = Math.floor(v2 / cfg.step) * cfg.step;
-          lbl = t0 + ' à ' + (t0 + cfg.step) + '°';
+          if (bnd.type === 'min') { var t1 = Math.round(bnd.high); lbl = (t1 - cfg.step) + ' à ' + t1 + ' °C'; }
+          else if (bnd.type === 'max') { var t0 = Math.round(bnd.low); lbl = t0 + ' à ' + (t0 + cfg.step) + ' °C'; }
+          else if (bnd.type === 'single') { var ts = Math.floor(meanV / cfg.step) * cfg.step; lbl = ts + ' à ' + (ts + cfg.step) + ' °C'; }
+          else { lbl = Math.round(bnd.low) + ' à ' + Math.round(bnd.high) + ' °C'; }
         } else if (cfg.kind === 'rain') {
-          var r0 = v2 < 5 ? 1 : (v2 < 10 ? 5 : (v2 < 20 ? 10 : (v2 < 40 ? 20 : 40)));
-          var r1 = r0 === 1 ? 5 : (r0 === 5 ? 10 : (r0 === 10 ? 20 : (r0 === 20 ? 40 : 70)));
-          lbl = r0 + ' à ' + r1 + ' mm';
+          lbl = (bnd.type === 'max' ? ('> ' + Math.round(bnd.low)) : (bnd.type === 'min' ? ('< ' + Math.round(bnd.high)) : (Math.round(bnd.low) + ' à ' + Math.round(bnd.high)))) + ' mm';
         } else if (cfg.kind === 'wind') {
-          var w0 = Math.floor(v2 / 20) * 20;
-          lbl = w0 + ' à ' + (w0 + 20) + ' km/h';
+          lbl = (bnd.type === 'max' ? ('> ' + Math.round(bnd.low)) : (bnd.type === 'min' ? ('< ' + Math.round(bnd.high)) : (Math.round(bnd.low) + ' à ' + Math.round(bnd.high)))) + ' km/h';
         } else if (cfg.kind === 'snow') {
-          var s0 = v2 < 5 ? 1 : (v2 < 15 ? 5 : 15);
-          var s1 = s0 === 1 ? 5 : (s0 === 5 ? 15 : 30);
-          lbl = s0 + ' à ' + s1 + ' cm';
+          lbl = (bnd.type === 'max' ? ('> ' + Math.round(bnd.low)) : (bnd.type === 'min' ? ('< ' + Math.round(bnd.high)) : (Math.round(bnd.low) + ' à ' + Math.round(bnd.high)))) + ' cm';
         } else if (cfg.kind === 'cape') {
-          lbl = Math.round(v2 / 100) * 100 + ' J/kg';
+          lbl = Math.round(meanV / 100) * 100 + ' J/kg';
         } else if (cfg.kind === 'pres') {
-          lbl = Math.round(v2) + ' hPa';
+          lbl = Math.round(meanV) + ' hPa';
         }
         if (!lbl) continue;
 
-        var px2 = dstX + (gx2 / (gw - 1)) * dstW;
-        var py2 = dstY + (gy2 / (gh - 1)) * dstH;
-        // Éviter deux cartouches identiques trop proches
-        var dup = false;
-        for (var li = 0; li < lastLabels.length; li++) {
-          if (lastLabels[li].lbl === lbl && Math.hypot(px2 - lastLabels[li].x, py2 - lastLabels[li].y) < dstW * 0.28) { dup = true; break; }
+        var twC = ctx.measureText(lbl).width;
+        var bwC = Math.max(Math.round(145 * s), twC + padX * 2);
+        var bhC = fontSize + padY * 2;
+        // Choisir le pixel réel de la zone le plus proche du barycentre qui est dans la zone sûre visible
+        var bestIdx = -1, bestD = Infinity;
+        for (var pi2 = 0; pi2 < ptsC.length; pi2++) {
+          var pIdx = ptsC[pi2];
+          var px0 = pIdx % gw, py0 = (pIdx - px0) / gw;
+          var cpx = dstX + (px0 / (gw - 1)) * dstW;
+          var cpy = dstY + (py0 / (gh - 1)) * dstH;
+          if (!isSafeUiPoint(cpx, cpy, bwC / 2, bhC / 2)) continue;
+          var dd = (px0 - meanX) * (px0 - meanX) + (py0 - meanY) * (py0 - meanY);
+          if (dd < bestD) { bestD = dd; bestIdx = pIdx; }
         }
-        if (dup) continue;
-        lastLabels.push({ lbl: lbl, x: px2, y: py2 });
-
-        var tw = ctx.measureText(lbl).width;
-        var pw = tw + Math.round(18 * scale);
-        var ph = Math.round(fontSize * 1.65);
-        ctx.fillStyle = 'rgba(7, 11, 20, 0.86)';
-        ctx.beginPath();
-        if (typeof ctx.roundRect === 'function') ctx.roundRect(px2 - pw / 2, py2 - ph / 2, pw, ph, Math.round(8 * scale));
-        else ctx.rect(px2 - pw / 2, py2 - ph / 2, pw, ph);
-        ctx.fill();
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
-        ctx.lineWidth = Math.max(1.2, 2 * scale);
-        ctx.stroke();
-        ctx.fillStyle = '#ffffff';
-        ctx.fillText(lbl, px2, py2);
+        if (bestIdx >= 0) {
+          var bxG = bestIdx % gw, byG = (bestIdx - bxG) / gw;
+          candidates.push({
+            x: dstX + (bxG / (gw - 1)) * dstW,
+            y: dstY + (byG / (gh - 1)) * dstH,
+            bw: bwC, bh: bhC, lbl: lbl, size: cntC
+          });
+        }
       }
+    }
+
+    // Tri par taille de zone décroissante + rendu style cartouche TV GFS/ARPEGE
+    candidates.sort(function (a, b) { return b.size - a.size; });
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.78)';
+    ctx.shadowBlur = Math.max(5, 10 * s);
+    ctx.shadowOffsetX = 3 * s;
+    ctx.shadowOffsetY = 3 * s;
+
+    var occupied = [];
+    var padBox = Math.max(10, 16 * s);
+    for (var ci = 0; ci < candidates.length && occupied.length < 14; ci++) {
+      var cand = candidates[ci];
+      var bw = cand.bw, bh = cand.bh;
+      var rect = { l: cand.x - bw / 2 - padBox, r: cand.x + bw / 2 + padBox, t: cand.y - bh / 2 - padBox, b: cand.y + bh / 2 + padBox };
+      var clash = false;
+      for (var oi = 0; oi < occupied.length; oi++) {
+        var o = occupied[oi];
+        if (rect.l < o.r && rect.r > o.l && rect.t < o.b && rect.b > o.t) { clash = true; break; }
+      }
+      if (clash) continue;
+      occupied.push(rect);
+
+      ctx.fillStyle = 'rgba(19, 23, 34, 0.94)';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = Math.max(1.5, 2.6 * s);
+      ctx.beginPath();
+      if (typeof ctx.roundRect === 'function') ctx.roundRect(cand.x - bw / 2, cand.y - bh / 2, bw, bh, rad);
+      else ctx.rect(cand.x - bw / 2, cand.y - bh / 2, bw, bh);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.save();
+      ctx.shadowColor = 'transparent';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(cand.lbl, cand.x, cand.y + 1);
+      ctx.restore();
     }
     ctx.restore();
   }
@@ -815,6 +955,7 @@
     renderVertical916: renderVertical916,
     buildBriefing: buildBriefing,
     buildDailyComposite: buildDailyComposite,
+    loadLandMask: loadLandMask,
     drawTvLinesFromHKV: drawTvLinesFromHKV
   };
 })(window);

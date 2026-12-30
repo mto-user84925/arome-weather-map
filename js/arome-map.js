@@ -286,6 +286,8 @@
         var frontsVisible = false;
         var activeTvHkv = null;
         var activeTvHkvUrl = '';
+        var activeTvLandMask = null;
+        var activeTvLandMaskUrl = '';
 
         var urlInitParams = (function () {
             try {
@@ -2404,7 +2406,7 @@
                         { sx: 0, sy: 0, sw: 2200, sh: natH },
                         2200, natH,
                         offX, offY, 2200 * hScale, natH * vScale,
-                        currentLayer, tvUnit
+                        currentLayer, tvUnit, activeTvLandMask
                     );
                 } catch (tvErr) {}
             }
@@ -6047,6 +6049,13 @@
                             if (activeTvHkvUrl === tvUrl) { activeTvHkv = hk; scheduleRender(); }
                         }).catch(function () {});
                     }
+                    var maskUrl = resolvePath((manifest && manifest.mask) || 'maps/mask_france.png');
+                    if (maskUrl !== activeTvLandMaskUrl && window.SyntheseV2.loadLandMask) {
+                        activeTvLandMaskUrl = maskUrl;
+                        window.SyntheseV2.loadLandMask(maskUrl).then(function (m) {
+                            if (activeTvLandMaskUrl === maskUrl && m) { activeTvLandMask = m; scheduleRender(); }
+                        });
+                    }
                     if (activeTvHkv) {
                         var tvMapRect = computeMapRect(width, height);
                         var tvU = (manifest.layers && manifest.layers[currentLayer] && manifest.layers[currentLayer].unit) || '';
@@ -6056,7 +6065,7 @@
                             { sx: 0, sy: 0, sw: 2200, sh: 1640 },
                             2200, 1640,
                             tvMapRect.x, tvMapRect.y, tvMapRect.w, tvMapRect.h,
-                            currentLayer, tvU
+                            currentLayer, tvU, activeTvLandMask
                         );
                     }
                 }

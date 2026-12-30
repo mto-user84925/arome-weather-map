@@ -290,7 +290,7 @@
 
 <script src="js/palettes.js?v=20261229-syn2"></script>
 <script src="js/regions.js?v=20261229-syn2"></script>
-<script src="js/synthese-v2.js?v=20261230-tv"></script>
+<script src="js/synthese-v2.js?v=20261230-tv2"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/gif.js/0.2.0/gif.js"></script>
 <script>
@@ -510,7 +510,7 @@
       ctx.drawImage(opts.bordersImg, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, W, H);
     }
     if (state.showTvLines && opts.hkv && window.SyntheseV2 && window.SyntheseV2.drawTvLinesFromHKV) {
-      window.SyntheseV2.drawTvLinesFromHKV(ctx, opts.hkv, crop, srcW, srcH, 0, 0, W, H, opts.layerKey, opts.unit);
+      window.SyntheseV2.drawTvLinesFromHKV(ctx, opts.hkv, crop, srcW, srcH, 0, 0, W, H, opts.layerKey, opts.unit, opts.landMask);
     }
 
     var cities = state.showCities ? getCitiesForZone(opts.zoneKey) : [];
@@ -734,6 +734,9 @@
     var base = 'output/arome/';
     var fondP = loadImage(base + 'maps/fond.webp');
     var bordP = loadImage(base + 'maps/frontieres.svg').catch(function () { return null; });
+    var maskP = (window.SyntheseV2 && window.SyntheseV2.loadLandMask)
+      ? window.SyntheseV2.loadLandMask(base + 'maps/mask_france.png')
+      : Promise.resolve(null);
 
     state.renderedCards = [];
     $grid.innerHTML = '';
@@ -756,14 +759,14 @@
         dataAndHkvP = Promise.all([loadImage(base + relPath), hkvP]).then(function (r) { return { img: r[0], hkv: r[1] }; });
       }
 
-      Promise.all([fondP, dataAndHkvP, bordP, logoPromise]).then(function (imgs) {
+      Promise.all([fondP, dataAndHkvP, bordP, logoPromise, maskP]).then(function (imgs) {
         if (seq !== state.renderSeq) return;
         var hkv = imgs[1].hkv;
         var srcW = imgs[0].naturalWidth || 2200, srcH = imgs[0].naturalHeight || 1640;
         var crop = computeCrop(zoneCfg, state.manifest.bounds, srcW, srcH);
         var stats = (hkv && window.SyntheseV2) ? window.SyntheseV2.statsInCrop(hkv, crop, srcW, srcH, it.layerKey || it.key) : null;
         rec.opts = {
-          fondImg: imgs[0], dataImg: imgs[1].img, bordersImg: imgs[2], logoImg: imgs[3],
+          fondImg: imgs[0], dataImg: imgs[1].img, bordersImg: imgs[2], logoImg: imgs[3], landMask: imgs[4],
           hkv: hkv, stats: stats, layerKey: it.layerKey || it.key,
           bounds: state.manifest.bounds, zoneCfg: zoneCfg, zoneKey: zoneKey,
           title: it.title, modelLabel: 'AROME HD 1,3 km', subtitle: it.subtitle, dayFull: dayObj.full, runShort: runShort,
