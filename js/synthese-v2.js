@@ -559,6 +559,252 @@
     return { canvas: canvas, hkv: hkv };
   }
 
+  // ── Moteur Lignes TV & Cartouches de zones (Marching Squares + Chaikin sur HKV1) ──
+  function _tvThresholds(layerKey, unit, vmin, vmax) {
+    var lk = String(layerKey || '').toLowerCase();
+    if (unit === '°C' || lk.indexOf('temp') !== -1 || lk.indexOf('rosee') !== -1) {
+      var step = (vmax - vmin) > 18 ? 4 : 2;
+      var out = [];
+      for (var t = Math.ceil(vmin / step) * step; t <= vmax; t += step) out.push(t);
+      return { levels: out, step: step, kind: 'temp' };
+    }
+    if (lk.indexOf('pluie') !== -1 || lk.indexOf('precip') !== -1) {
+      return { levels: [1, 5, 10, 20, 40, 70, 100], step: 10, kind: 'rain' };
+    }
+    if (lk.indexOf('rafale') !== -1 || lk.indexOf('vent') !== -1) {
+      return { levels: [50, 70, 90, 110, 130], step: 20, kind: 'wind' };
+    }
+    if (lk.indexOf('neige') !== -1) {
+      return { levels: [1, 5, 15, 30, 60], step: 5, kind: 'snow' };
+    }
+    if (lk.indexOf('mucape') !== -1) {
+      return { levels: [400, 1000, 1800, 2800], step: 600, kind: 'cape' };
+    }
+    if (lk.indexOf('pression') !== -1) {
+      var ps = [];
+      for (var p = 960; p <= 1044; p += 4) ps.push(p);
+      return { levels: ps, step: 4, kind: 'pres' };
+    }
+    return { levels: [], step: 10, kind: 'other' };
+  }
+
+  function _chainSegments(segs) {
+    if (!segs.length) return [];
+    var used = new Uint8Array(segs.length);
+    var polys = [];
+    var eps = 1e-3;
+    function eq(a, b) { return Math.abs(a[0] - b[0]) < eps && Math.abs(a[1] - b[1]) < eps; }
+    for (var i = 0; i < segs.length; i++) {
+      if (used[i]) continue;
+      used[i] = 1;
+      var poly = [segs[i][0], segs[i][1]];
+      var grew = true;
+      while (grew) {
+        grew = false;
+        for (var j = 0; j < segs.length; j++) {
+          if (used[j]) continue;
+          var s = segs[j];
+          if (eq(poly[poly.length - 1], s[0])) { poly.push(s[1]); used[j] = 1; grew = true; }
+          else if (eq(poly[poly.length - 1], s[1])) { poly.push(s[0]); used[j] = 1; grew = true; }
+          else if (eq(poly[0], s[1])) { poly.unshift(s[0]); used[j] = 1; grew = true; }
+          else if (eq(poly[0], s[0])) { poly.unshift(s[1]); used[j] = 1; grew = true; }
+        }
+      }
+      polys.push(poly);
+    }
+    return polys;
+  }
+
+  function _chaikin(pts, iters) {
+    var cur = pts;
+    for (var k = 0; k < iters; k++) {
+      if (cur.length < 3) break;
+      var nxt = [cur[0]];
+      for (var i = 0; i < cur.length - 1; i++) {
+        var a = cur[i], b = cur[i + 1];
+        nxt.push([0.75 * a[0] + 0.25 * b[0], 0.75 * a[1] + 0.25 * b[1]]);
+        nxt.push([0.25 * a[0] + 0.75 * b[0], 0.25 * a[1] + 0.75 * b[1]]);
+      }
+      nxt.push(cur[cur.length - 1]);
+      cur = nxt;
+    }
+    return cur;
+  }
+
+  function drawTvLinesFromHKV(ctx, hkv, crop, srcW, srcH, dstX, dstY, dstW, dstH, layerKey, unit) {
+    if (!ctx || !hkv || !hkv.w || !hkv.h) return;
+    // Sous-échantillonnage ~90x68 sur le crop pour courbes TV propres & instantanées (< 8 ms)
+    var gw = 90, gh = 68;
+    var grid = new Float32Array(gw * gh);
+    var valid = new Uint8Array(gw * gh);
+    var vmin = Infinity, vmax = -Infinity;
+    for (var y = 0; y < gh; y++) {
+      var v = (crop.sy + (y / (gh - 1)) * crop.sh) / srcH;
+      for (var x = 0; x < gw; x++) {
+        var u = (crop.sx + (x / (gw - 1)) * crop.sw) / srcW;
+        var val = sampleHKV(hkv, u, v, layerKey);
+        var idx = y * gw + x;
+        if (Number.isFinite(val)) {
+          grid[idx] = val; valid[idx] = 1;
+          if (val < vmin) vmin = val;
+          if (val > vmax) vmax = val;
+        }
+      }
+    }
+    if (!Number.isFinite(vmin) || vmax - vmin < 0.5) return;
+
+    // Lissage 3x3 (4 passes) pour courbes broadcast fluides
+    var buf = new Float32Array(gw * gh);
+    for (var pass = 0; pass < 4; pass++) {
+      for (var gy = 0; gy < gh; gy++) {
+        for (var gx = 0; gx < gw; gx++) {
+          var gi = gy * gw + gx;
+          if (!valid[gi]) { buf[gi] = NaN; continue; }
+          var sum = 0, cnt = 0;
+          for (var dy = -1; dy <= 1; dy++) {
+            var ny = gy + dy; if (ny < 0 || ny >= gh) continue;
+            for (var dx = -1; dx <= 1; dx++) {
+              var nx = gx + dx; if (nx < 0 || nx >= gw) continue;
+              var ni = ny * gw + nx;
+              if (valid[ni]) { sum += grid[ni]; cnt++; }
+            }
+          }
+          buf[gi] = cnt ? (sum / cnt) : grid[gi];
+        }
+      }
+      grid.set(buf);
+    }
+
+    var cfg = _tvThresholds(layerKey, unit, vmin, vmax);
+    if (!cfg.levels.length) return;
+
+    function interp(a, b, lv) {
+      var d = b - a;
+      return Math.abs(d) < 1e-6 ? 0.5 : Math.max(0, Math.min(1, (lv - a) / d));
+    }
+
+    var scale = dstW / 1100;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(dstX, dstY, dstW, dstH);
+    ctx.clip();
+
+    // 1. Tracé des lignes blanches TV lissées avec ombre portée
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = Math.max(2.2, 3.6 * scale);
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
+    ctx.shadowBlur = Math.max(4, 7 * scale);
+    ctx.shadowOffsetX = 1.5 * scale;
+    ctx.shadowOffsetY = 1.5 * scale;
+
+    cfg.levels.forEach(function (lv) {
+      if (lv <= vmin || lv >= vmax) return;
+      var segs = [];
+      for (var y = 0; y < gh - 1; y++) {
+        for (var x = 0; x < gw - 1; x++) {
+          var i0 = y * gw + x, i1 = i0 + 1, i2 = i0 + gw + 1, i3 = i0 + gw;
+          if (!valid[i0] || !valid[i1] || !valid[i2] || !valid[i3]) continue;
+          var tl = grid[i0], tr = grid[i1], br = grid[i2], bl = grid[i3];
+          var c = (tl >= lv ? 8 : 0) | (tr >= lv ? 4 : 0) | (br >= lv ? 2 : 0) | (bl >= lv ? 1 : 0);
+          if (c === 0 || c === 15) continue;
+          var tp = [x + interp(tl, tr, lv), y];
+          var rp = [x + 1, y + interp(tr, br, lv)];
+          var bp = [x + interp(bl, br, lv), y + 1];
+          var lp = [x, y + interp(tl, bl, lv)];
+          if (c === 1 || c === 14) segs.push([lp, bp]);
+          else if (c === 2 || c === 13) segs.push([bp, rp]);
+          else if (c === 3 || c === 12) segs.push([lp, rp]);
+          else if (c === 4 || c === 11) segs.push([tp, rp]);
+          else if (c === 5) { segs.push([lp, tp]); segs.push([bp, rp]); }
+          else if (c === 6 || c === 9) segs.push([tp, bp]);
+          else if (c === 7 || c === 8) segs.push([lp, tp]);
+          else if (c === 10) { segs.push([lp, bp]); segs.push([tp, rp]); }
+        }
+      }
+      var polys = _chainSegments(segs);
+      polys.forEach(function (poly) {
+        if (poly.length < 6) return;
+        var sp = _chaikin(poly, 3);
+        ctx.beginPath();
+        for (var k = 0; k < sp.length; k++) {
+          var px = dstX + (sp[k][0] / (gw - 1)) * dstW;
+          var py = dstY + (sp[k][1] / (gh - 1)) * dstH;
+          if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+      });
+    });
+
+    // 2. Cartouches de plages TV au cœur des zones (grille 4x3 espacée sans chevauchement)
+    var fontSize = Math.max(12, Math.round(18 * scale));
+    ctx.font = '800 ' + fontSize + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.shadowBlur = Math.max(4, 6 * scale);
+
+    var cols = 4, rows = 3;
+    var lastLabels = [];
+    for (var ry = 0; ry < rows; ry++) {
+      for (var rx = 0; rx < cols; rx++) {
+        var gx2 = Math.round(((rx + 0.5) / cols) * (gw - 1));
+        var gy2 = Math.round(((ry + 0.55) / (rows + 0.1)) * (gh - 1));
+        var gIdx = gy2 * gw + gx2;
+        if (!valid[gIdx]) continue;
+        var v2 = grid[gIdx];
+        if ((cfg.kind === 'rain' && v2 < 1.0) || (cfg.kind === 'snow' && v2 < 1.0) || (cfg.kind === 'wind' && v2 < 45) || (cfg.kind === 'cape' && v2 < 300)) continue;
+
+        var lbl = '';
+        if (cfg.kind === 'temp') {
+          var t0 = Math.floor(v2 / cfg.step) * cfg.step;
+          lbl = t0 + ' à ' + (t0 + cfg.step) + '°';
+        } else if (cfg.kind === 'rain') {
+          var r0 = v2 < 5 ? 1 : (v2 < 10 ? 5 : (v2 < 20 ? 10 : (v2 < 40 ? 20 : 40)));
+          var r1 = r0 === 1 ? 5 : (r0 === 5 ? 10 : (r0 === 10 ? 20 : (r0 === 20 ? 40 : 70)));
+          lbl = r0 + ' à ' + r1 + ' mm';
+        } else if (cfg.kind === 'wind') {
+          var w0 = Math.floor(v2 / 20) * 20;
+          lbl = w0 + ' à ' + (w0 + 20) + ' km/h';
+        } else if (cfg.kind === 'snow') {
+          var s0 = v2 < 5 ? 1 : (v2 < 15 ? 5 : 15);
+          var s1 = s0 === 1 ? 5 : (s0 === 5 ? 15 : 30);
+          lbl = s0 + ' à ' + s1 + ' cm';
+        } else if (cfg.kind === 'cape') {
+          lbl = Math.round(v2 / 100) * 100 + ' J/kg';
+        } else if (cfg.kind === 'pres') {
+          lbl = Math.round(v2) + ' hPa';
+        }
+        if (!lbl) continue;
+
+        var px2 = dstX + (gx2 / (gw - 1)) * dstW;
+        var py2 = dstY + (gy2 / (gh - 1)) * dstH;
+        // Éviter deux cartouches identiques trop proches
+        var dup = false;
+        for (var li = 0; li < lastLabels.length; li++) {
+          if (lastLabels[li].lbl === lbl && Math.hypot(px2 - lastLabels[li].x, py2 - lastLabels[li].y) < dstW * 0.28) { dup = true; break; }
+        }
+        if (dup) continue;
+        lastLabels.push({ lbl: lbl, x: px2, y: py2 });
+
+        var tw = ctx.measureText(lbl).width;
+        var pw = tw + Math.round(18 * scale);
+        var ph = Math.round(fontSize * 1.65);
+        ctx.fillStyle = 'rgba(7, 11, 20, 0.86)';
+        ctx.beginPath();
+        if (typeof ctx.roundRect === 'function') ctx.roundRect(px2 - pw / 2, py2 - ph / 2, pw, ph, Math.round(8 * scale));
+        else ctx.rect(px2 - pw / 2, py2 - ph / 2, pw, ph);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+        ctx.lineWidth = Math.max(1.2, 2 * scale);
+        ctx.stroke();
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(lbl, px2, py2);
+      }
+    }
+    ctx.restore();
+  }
+
   global.SyntheseV2 = {
     fetchHKV: fetchHKV,
     sampleHKV: sampleHKV,
@@ -568,6 +814,7 @@
     drawBroadcastOverlay: drawBroadcastOverlay,
     renderVertical916: renderVertical916,
     buildBriefing: buildBriefing,
-    buildDailyComposite: buildDailyComposite
+    buildDailyComposite: buildDailyComposite,
+    drawTvLinesFromHKV: drawTvLinesFromHKV
   };
 })(window);

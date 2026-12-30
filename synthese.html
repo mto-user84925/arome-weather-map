@@ -221,6 +221,9 @@
       <button type="button" id="btn-values" class="btn btn-active" title="Afficher ou masquer les valeurs chiffrées aux villes">
         <i class="fa-solid fa-hashtag"></i> Valeurs
       </button>
+      <button type="button" id="btn-tvlines" class="btn" title="Afficher ou masquer les lignes TV et cartouches de zones">
+        <i class="fa-solid fa-bezier-curve"></i> Lignes TV
+      </button>
       <button type="button" id="btn-board" class="btn" title="Exporter les 6 cartes assemblées en 1 seul PNG HD">
         <i class="fa-solid fa-image"></i> Planche 6-en-1
       </button>
@@ -287,7 +290,7 @@
 
 <script src="js/palettes.js?v=20261229-syn2"></script>
 <script src="js/regions.js?v=20261229-syn2"></script>
-<script src="js/synthese-v2.js?v=20261229-v4"></script>
+<script src="js/synthese-v2.js?v=20261230-tv"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/gif.js/0.2.0/gif.js"></script>
 <script>
@@ -318,6 +321,7 @@
     selectedDayKey: null,
     showCities: qp.get('cities') !== '0',
     showValues: qp.get('values') !== '0',
+    showTvLines: qp.get('tv') === '1',
     logoMode: qp.get('logo') === 'mm' ? 'mm' : 'mcp',
     manifest: null,
     days: [],
@@ -504,6 +508,9 @@
     }
     if (opts.bordersImg) {
       ctx.drawImage(opts.bordersImg, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, W, H);
+    }
+    if (state.showTvLines && opts.hkv && window.SyntheseV2 && window.SyntheseV2.drawTvLinesFromHKV) {
+      window.SyntheseV2.drawTvLinesFromHKV(ctx, opts.hkv, crop, srcW, srcH, 0, 0, W, H, opts.layerKey, opts.unit);
     }
 
     var cities = state.showCities ? getCitiesForZone(opts.zoneKey) : [];
@@ -943,6 +950,14 @@
   document.getElementById('btn-values').addEventListener('click', function () {
     state.showValues = !state.showValues;
     this.classList.toggle('btn-active', state.showValues);
+    state.renderedCards.forEach(function (rec) {
+      if (rec && rec.opts) drawCardCanvas(rec.canvas, rec.opts, false);
+    });
+  });
+
+  document.getElementById('btn-tvlines').addEventListener('click', function () {
+    state.showTvLines = !state.showTvLines;
+    this.classList.toggle('btn-active', state.showTvLines);
     state.renderedCards.forEach(function (rec) {
       if (rec && rec.opts) drawCardCanvas(rec.canvas, rec.opts, false);
     });

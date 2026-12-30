@@ -236,6 +236,7 @@
         var toggleCitiesButton = app.querySelector('[data-amfm-toggle-cities]');
 
         var toggleValuesButton = app.querySelector('[data-amfm-toggle-values]');
+        var toggleFrontsButton = app.querySelector('[data-amfm-toggle-fronts]');
 
         var toggleSeaButton = app.querySelector('[data-amfm-toggle-sea]');
 
@@ -282,6 +283,9 @@
         var citiesVisible = true;
 
         var valuesVisible = false;
+        var frontsVisible = false;
+        var activeTvHkv = null;
+        var activeTvHkvUrl = '';
 
         var urlInitParams = (function () {
             try {
@@ -2389,6 +2393,21 @@
             }
 
 
+
+            // Lignes TV & Cartouches de zones sur l'export PNG/GIF (si frontsVisible activé)
+            if (frontsVisible && activeTvHkv && window.SyntheseV2 && window.SyntheseV2.drawTvLinesFromHKV) {
+                try {
+                    var tvUnit = (manifest && manifest.layers && manifest.layers[currentLayer] && manifest.layers[currentLayer].unit) || '';
+                    if (tvUnit === 'degC') tvUnit = '°C';
+                    window.SyntheseV2.drawTvLinesFromHKV(
+                        context, activeTvHkv,
+                        { sx: 0, sy: 0, sw: 2200, sh: natH },
+                        2200, natH,
+                        offX, offY, 2200 * hScale, natH * vScale,
+                        currentLayer, tvUnit
+                    );
+                } catch (tvErr) {}
+            }
 
             // Grille de valeurs numériques (si valuesVisible activé)
 
@@ -6016,6 +6035,33 @@
 
             valuesContext.clearRect(0, 0, width, height);
 
+            if (frontsVisible && manifest && currentLayer && window.SyntheseV2 && window.SyntheseV2.drawTvLinesFromHKV) {
+                var tvStep = availableSteps()[currentStep];
+                var tvProbeRel = tvStep && tvStep.probes ? tvStep.probes[currentLayer] : null;
+                if (tvProbeRel) {
+                    var tvUrl = resolvePath(tvProbeRel);
+                    if (tvUrl !== activeTvHkvUrl) {
+                        activeTvHkvUrl = tvUrl;
+                        activeTvHkv = null;
+                        window.SyntheseV2.fetchHKV(tvUrl).then(function (hk) {
+                            if (activeTvHkvUrl === tvUrl) { activeTvHkv = hk; scheduleRender(); }
+                        }).catch(function () {});
+                    }
+                    if (activeTvHkv) {
+                        var tvMapRect = computeMapRect(width, height);
+                        var tvU = (manifest.layers && manifest.layers[currentLayer] && manifest.layers[currentLayer].unit) || '';
+                        if (tvU === 'degC') tvU = '°C';
+                        window.SyntheseV2.drawTvLinesFromHKV(
+                            valuesContext, activeTvHkv,
+                            { sx: 0, sy: 0, sw: 2200, sh: 1640 },
+                            2200, 1640,
+                            tvMapRect.x, tvMapRect.y, tvMapRect.w, tvMapRect.h,
+                            currentLayer, tvU
+                        );
+                    }
+                }
+            }
+
             if (!valuesVisible || !manifest || !currentLayer || !manifest.layers[currentLayer] || !samplerReady) {
 
                 return;
@@ -6631,6 +6677,15 @@
 
             });
 
+        }
+
+        if (toggleFrontsButton) {
+            toggleFrontsButton.addEventListener('click', function () {
+                frontsVisible = !frontsVisible;
+                toggleFrontsButton.classList.toggle('is-active', frontsVisible);
+                toggleFrontsButton.setAttribute('aria-pressed', frontsVisible ? 'true' : 'false');
+                scheduleRender();
+            });
         }
 
         function updateSeaToggleUI() {
